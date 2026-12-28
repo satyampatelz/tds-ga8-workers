@@ -17,7 +17,7 @@ async function hmacHex(keyBytes, msg) {
 async function attest(nonce) {
   const proof = await hmacHex(hexToBytes(ATTEST_KEY_HEX), nonce);
   const proofUtf8 = await hmacHex(new TextEncoder().encode(ATTEST_KEY_HEX), nonce);
-  return { proof, attest: proof, proof_utf8: proofUtf8, nonce };
+  return { proof: proofUtf8, attest: proofUtf8, proof_hex: proof, nonce };
 }
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
