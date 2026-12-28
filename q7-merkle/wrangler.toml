@@ -1,0 +1,11 @@
+name = "ga8-q7-merkle"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[[durable_objects.bindings]]
+name = "MERKLE"
+class_name = "MerkleLog"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MerkleLog"]
