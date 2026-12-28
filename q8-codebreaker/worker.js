@@ -128,7 +128,7 @@ export default {
       const nonce = url.searchParams.get("nonce") || "";
       const proof = await hmacHex(hexToBytes(ATTEST_KEY_HEX), nonce);
       const proofUtf8 = await hmacHex(new TextEncoder().encode(ATTEST_KEY_HEX), nonce);
-      return json({ proof, attest: proof, proof_utf8: proofUtf8, nonce });
+      return json({ proof: proofUtf8, attest: proofUtf8, proof_hex: proof, nonce });
     }
     if (url.pathname === "/" || url.pathname === "/health") return json({ ok: true, status: "ok" });
     if (request.method === "POST" && (url.pathname === "/guess" || url.pathname === "/next" || url.pathname === "/solve")) {
