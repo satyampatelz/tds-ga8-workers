@@ -94,61 +94,85 @@ function json(obj, status = 200) {
 export class MerkleLog {
   constructor(state) {
     this.state = state;
+    this.queue = Promise.resolve();
   }
-  async leaves() {
-    return (await this.state.storage.get("leaves")) || [];
+  // Serialize: append is read-modify-write; concurrent appends must not lose leaves.
+  fetch(request) {
+    const run = () => this.handle(request);
+    const result = this.queue.then(run, run);
+    this.queue = result.then(() => {}, () => {});
+    return result;
+  }
+  async leaves(runId) {
+    return (await this.state.storage.get(`leaves:${runId}`)) || [];
   }
   async hashes(leaves) {
+    // Spec: leaf_hash = SHA-256(0x00 || utf8(data)); data is a plain string.
     const out = [];
-    for (const l of leaves) out.push(await leafHash(b64ToBytes(l)));
+    for (const d of leaves) out.push(await leafHash(new TextEncoder().encode(d)));
     return out;
   }
-  async fetch(request) {
+  async handle(request) {
     const url = new URL(request.url);
-    const leaves = await this.leaves();
     if (request.method === "POST" && url.pathname === "/reset") {
-      await this.state.storage.deleteAll();
+      let body = {};
+      try { body = await request.json(); } catch {}
+      const runId = String(body.run_id ?? "");
+      await this.state.storage.delete(`leaves:${runId}`);
       const root = bytesToHex(await mth([], 0, 0));
-      return json({ ok: true, size: 0, root });
+      return json({ ok: true, tree_size: 0, size: 0, root });
     }
     if (request.method === "POST" && url.pathname === "/append") {
       let body;
       try { body = await request.json(); } catch { return json({ error: "bad json" }, 400); }
-      let leafB64 = body.leaf;
-      if (leafB64 === undefined && body.data !== undefined) leafB64 = body.data;
-      if (typeof leafB64 !== "string") return json({ error: "leaf required (base64)" }, 400);
-      try { b64ToBytes(leafB64); } catch { return json({ error: "leaf not base64" }, 400); }
-      leaves.push(leafB64);
-      await this.state.storage.put("leaves", leaves);
+      const runId = String(body.run_id ?? "");
+      let data = body.data;
+      if (data === undefined) data = body.leaf;
+      if (data === undefined || data === null) return json({ error: "data required" }, 400);
+      if (typeof data !== "string") data = JSON.stringify(data);
+      const leaves = await this.leaves(runId);
+      leaves.push(data);
+      await this.state.storage.put(`leaves:${runId}`, leaves);
       const hashes = await this.hashes(leaves);
       const root = bytesToHex(await mth(hashes, 0, hashes.length));
-      return json({ index: leaves.length - 1, size: leaves.length, root });
+      return json({ index: leaves.length - 1, tree_size: leaves.length, size: leaves.length, root });
     }
-    if (request.method === "GET" && url.pathname === "/root") {
-      const hashes = await this.hashes(leaves);
-      const root = bytesToHex(await mth(hashes, 0, hashes.length));
-      return json({ size: leaves.length, root });
-    }
-    if (request.method === "GET" && url.pathname === "/proof") {
-      const index = Number(url.searchParams.get("index"));
+    if (url.pathname === "/proof" && (request.method === "POST" || request.method === "GET")) {
+      let runId = url.searchParams.get("run_id") || "";
+      let index = Number(url.searchParams.get("index"));
+      if (request.method === "POST") {
+        let body;
+        try { body = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+        runId = String(body.run_id ?? runId);
+        index = Number(body.index);
+      }
+      const leaves = await this.leaves(runId);
       if (!Number.isInteger(index) || index < 0 || index >= leaves.length) {
         return json({ error: "index out of range" }, 400);
       }
       const hashes = await this.hashes(leaves);
-      const path = await auditPath(hashes, index, 0, leaves.length);
+      const path = (await auditPath(hashes, index, 0, leaves.length)).map(bytesToHex);
       const root = bytesToHex(await mth(hashes, 0, hashes.length));
       return json({
         index,
+        tree_size: leaves.length,
         size: leaves.length,
         leaf: leaves[index],
-        audit_path: path.map(bytesToHex),
-        proof: path.map(bytesToHex),
+        audit_path: path,
+        proof: path,
         root,
       });
+    }
+    if (request.method === "GET" && url.pathname === "/root") {
+      const leaves = await this.leaves(url.searchParams.get("run_id") || "");
+      const hashes = await this.hashes(leaves);
+      const root = bytesToHex(await mth(hashes, 0, hashes.length));
+      return json({ tree_size: leaves.length, size: leaves.length, root });
     }
     if (request.method === "POST" && url.pathname === "/consistency") {
       let body;
       try { body = await request.json(); } catch { return json({ error: "bad json" }, 400); }
+      const leaves = await this.leaves(String(body.run_id ?? ""));
       const first = Number(body.first);
       const second = Number(body.second ?? leaves.length);
       if (!Number.isInteger(first) || !Number.isInteger(second) || first < 0 || second < first || second > leaves.length) {
@@ -158,8 +182,6 @@ export class MerkleLog {
       let proof = [];
       if (first > 0 && first < second) {
         proof = (await subproof(hashes, first, 0, second, true)).map(bytesToHex);
-      } else if (first === second && first > 0) {
-        proof = [];
       }
       return json({ first, second, proof, consistency_proof: proof });
     }

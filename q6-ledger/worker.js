@@ -29,8 +29,20 @@ function json(obj, status = 200) {
 export class Ledger {
   constructor(state) {
     this.state = state;
+    this.queue = Promise.resolve();
   }
-  async fetch(request) {
+  // Serialize all requests: check+apply+store must be atomic even when
+  // duplicate deliveries arrive concurrently (await points would interleave).
+  fetch(request) {
+    const run = () => this.handle(request);
+    const result = this.queue.then(run, run);
+    this.queue = result.then(() => {}, () => {});
+    return result;
+  }
+  async loadRun(runId) {
+    return (await this.state.storage.get(`run:${runId}`)) || { balances: {}, applied: {} };
+  }
+  async handle(request) {
     const url = new URL(request.url);
     if (request.method === "POST" && (url.pathname === "/apply" || url.pathname === "/events")) {
       let body;
@@ -48,27 +60,32 @@ export class Ledger {
         delta = Number(body.amount ?? body.delta);
       }
       if (!key || !account || !Number.isFinite(delta)) return json({ error: "missing fields" }, 400);
-      const appliedKey = `a:${runId}:${key}`;
-      // Durable Object is single-threaded: check+apply+store is atomic here,
-      // and storage is durable before we ack.
-      const prev = await this.state.storage.get(appliedKey);
-      if (prev !== undefined) {
-        return json({ balance: prev.balance, account: prev.account, applied: false, duplicate: true });
+      const run = await this.loadRun(runId);
+      // Key is authoritative: a repeated (run_id, key) changes nothing,
+      // even if the body was tampered with.
+      if (run.applied[key]) {
+        return json({ applied: false, duplicate: true, balances: run.balances, balance: run.balances[account] ?? 0, account });
       }
-      const balKey = `bal:${account}`;
-      const cur = (await this.state.storage.get(balKey)) || 0;
-      const balance = cur + delta;
-      await this.state.storage.put({ [balKey]: balance, [appliedKey]: { balance, account } });
-      return json({ balance, account, applied: true, duplicate: false });
+      run.balances[account] = (run.balances[account] ?? 0) + delta;
+      run.applied[key] = true;
+      await this.state.storage.put(`run:${runId}`, run);
+      return json({ applied: true, duplicate: false, balances: run.balances, balance: run.balances[account], account });
+    }
+    if (request.method === "GET" && url.pathname === "/state") {
+      const run = await this.loadRun(url.searchParams.get("run_id") || "");
+      return json({ balances: run.balances });
     }
     if (request.method === "GET" && url.pathname === "/balance") {
       const account = url.searchParams.get("account") || "";
-      const balance = (await this.state.storage.get(`bal:${account}`)) || 0;
-      return json({ account, balance });
+      const run = await this.loadRun(url.searchParams.get("run_id") || "");
+      return json({ account, balance: run.balances[account] ?? 0, balances: run.balances });
     }
     if (request.method === "POST" && url.pathname === "/reset") {
-      await this.state.storage.deleteAll();
-      return json({ ok: true });
+      let body = {};
+      try { body = await request.json(); } catch {}
+      if (body.run_id !== undefined) await this.state.storage.delete(`run:${body.run_id}`);
+      else await this.state.storage.deleteAll();
+      return json({ ok: true, balances: {} });
     }
     return json({ error: "not found" }, 404);
   }

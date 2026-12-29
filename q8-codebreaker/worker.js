@@ -138,9 +138,8 @@ export default {
       const history = body.history || [];
       const guessArr = nextGuess(spec, history);
       const guessStr = guessArr.join("");
-      // Mirror the guess format used in history if present.
-      const histGuess = history.length ? history[history.length - 1].guess : null;
-      const guess = Array.isArray(histGuess) ? guessArr : guessStr;
+      // Spec: response guess is always an array [d,d,d,d].
+      const guess = guessArr;
       return json({ guess, guess_digits: guessArr, game_id: body.game_id ?? null });
     }
     return json({ error: "not found" }, 404);
